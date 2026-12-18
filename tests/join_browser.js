@@ -14,7 +14,7 @@ const { spawn } = require("node:child_process");
 const { chromium } = require(require.resolve("playwright", { paths: [__dirname, ...process.env.PATH.split(path.delimiter)] }));
 const build = process.env.NB_BUILD_DIR ? path.resolve(process.env.NB_BUILD_DIR) : path.resolve(__dirname, "../build");
 
-test("浏览器实测连接失败提示与技术详情、旧配置加入、口令与指纹确认、取消和切换", { timeout: 90000 }, async t => {
+test("浏览器实测连接诊断、旧配置、指纹确认、切换、创建独立网络及两台电脑通过邀请码互连", { timeout: 90000 }, async t => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "netbridge-browser-"));
   const children = [];
   let browser;
@@ -27,10 +27,11 @@ test("浏览器实测连接失败提示与技术详情、旧配置加入、口�
         await closed;
       }
       // 只删除本测试新建的配置和身份文件。
-      for (const name of ["client", "first", "second"]) {
+      for (const name of ["client", "guest", "first", "second"]) {
         const dir = path.join(work, name);
         if (!fs.existsSync(dir)) continue;
-        fs.rmSync(path.join(dir, name === "client" ? "config.json" : "identity.json"), { force: true });
+        const file = name === "client" || name === "guest" ? "config.json" : "identity.json";
+        fs.rmSync(path.join(dir, file), { force: true });
         fs.rmdirSync(dir);
       }
       fs.rmdirSync(work);
@@ -57,13 +58,16 @@ test("浏览器实测连接失败提示与技术详情、旧配置加入、口�
       });
     });
   }
-  async function server(name) {
-    const password = crypto.randomBytes(24).toString("hex");
-    const [port, pin] = await start("netbridge-server.exe", ["-data", name, "-port", "0", "-status", "off"],
+  async function server(name, password = crypto.randomBytes(24).toString("hex")) {
+    const [port, pin] = await start("netbridge-server.exe", ["-data", name, "-port", "0", "-status", "off", "-allow-create"],
       /TCP\/UDP=\S+:(\d+) SHA256=([0-9a-f]{64})/, password);
     return { addr: "127.0.0.1:" + port, pin, password };
   }
-  const first = await server("first"), second = await server("second");
+  // 第二台服务器的旧口令恰好与邀请码同形，仍应能手动选择按原口令连接。
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const group = () => Array.from(crypto.randomBytes(4), value => alphabet[value % alphabet.length]).join("");
+  const first = await server("first");
+  const second = await server("second", "NB-" + Array.from({ length: 4 }, group).join("-"));
   const key = crypto.generateKeyPairSync("x25519").privateKey.export({ format: "jwk" }).d;
   const config = path.join(work, "client", "config.json");
   const legacy = { name: "old", enabled: true, server: second.addr, sharedSubnets: ["192.168.1.0/24"] };
@@ -73,15 +77,19 @@ test("浏览器实测连接失败提示与技术详情、旧配置加入、口�
   }));
   const read = () => fs.readFileSync(config, "utf8");
   const before = read();
-  const [url] = await start("netbridge.exe", ["-config", "client", "-fake", "-no-window", "-ui", "127.0.0.1:0"],
-    /ui=(http:\/\/127\.0\.0\.1:\d+) fake=true/);
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXECUTABLE_PATH });
-  const page = await browser.newPage({ viewport: { width: 950, height: 680 } });
-  page.setDefaultTimeout(10000);
-  await page.route("**/*", route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
   const errors = [];
-  page.on("pageerror", err => errors.push(err.message));
-  await page.goto(url);
+  async function openClient(name) {
+    const [url] = await start("netbridge.exe", ["-config", name, "-fake", "-no-window", "-ui", "127.0.0.1:0"],
+      /ui=(http:\/\/127\.0\.0\.1:\d+) fake=true/);
+    const client = await browser.newPage({ viewport: { width: 950, height: 680 } });
+    client.setDefaultTimeout(10000);
+    await client.route("**/*", route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+    client.on("pageerror", err => errors.push(err.message));
+    await client.goto(url);
+    return client;
+  }
+  const page = await openClient("client");
   const field = page.locator("#join-server");
   await field.waitFor();
   assert.equal(await page.locator("#join-title").innerText(), "加入网络");
@@ -145,14 +153,17 @@ test("浏览器实测连接失败提示与技术详情、旧配置加入、口�
     await new Promise(resolve => plain.close(resolve));
   }
 
-  async function submit(target, password, cancel = false) {
-    await connect(target.addr, password);
-    const dialog = page.getByRole("dialog");
+  async function confirmPin(client, target, cancel = false) {
+    const dialog = client.getByRole("dialog");
     await dialog.waitFor();
     assert.equal(await dialog.locator("#pin-server").innerText(), target.addr);
     assert.equal(await dialog.locator("#pin-value").innerText(), target.pin);
     await dialog.getByRole("button", { name: cancel ? "取消" : "一致，信任并继续" }).click();
-    await page.locator("#controls:enabled").waitFor();
+    await client.locator("#controls:enabled").waitFor();
+  }
+  async function submit(target, password, cancel = false) {
+    await connect(target.addr, password);
+    await confirmPin(page, target, cancel);
     if (!cancel && password !== target.password) assert.match(await message.innerText(), /口令错误/);
   }
   async function connected(target) {
@@ -179,7 +190,71 @@ test("浏览器实测连接失败提示与技术详情、旧配置加入、口�
   await page.locator("#cancel-switch-btn").click();
   await connected(first);
   await page.locator("#switch-btn").click();
-  await submit(second, second.password);
+  await field.fill(second.addr);
+  await page.locator("#join-password").fill(second.password);
+  await page.getByRole("checkbox", { name: "这是原网络口令" }).check();
+  await page.locator("#join-btn").click();
+  await confirmPin(page, second);
   await connected(second);
+  assert.equal(await page.locator("#original-password").isChecked(), false);
+  assert.ok(await page.locator("#invite-btn").isHidden());
+
+  // A 切换到新建的独立网络。首个邀请码自动显示，再次生成会使该码失效。
+  await page.locator("#switch-btn").click();
+  await page.locator("#create-network").check();
+  assert.ok(await page.locator("#join-password").isHidden());
+  await field.fill(first.addr);
+  await page.getByRole("button", { name: "创建网络", exact: true }).click();
+  await confirmPin(page, first);
+  const invite = page.locator("#invite-code");
+  await invite.waitFor();
+  await connected(first);
+  await fullyVisible("invite-panel", "invite-code", "copy-invite");
+  const address = await page.locator("#invite-server").innerText();
+  assert.equal(address, first.addr);
+  const oldCode = await invite.innerText();
+  await page.getByRole("button", { name: "重新生成" }).click();
+  await page.locator("#controls:enabled").waitFor();
+  const newCode = await invite.innerText();
+  assert.ok(oldCode !== newCode && [oldCode, newCode].every(code => /^NB(-[A-Z0-9]{4}){4}$/.test(code)));
+
+  // B 使用相同服务器地址和邀请码，错误不会泄露邀请码，也不会覆盖用户原有共享选择。
+  const guest = await openClient("guest");
+  await guest.locator("#join-server").fill(address);
+  await guest.locator("#clear-share").click();
+  async function joinByInvite(code) {
+    await guest.locator("#join-password").fill(code);
+    const original = guest.getByRole("checkbox", { name: "这是原网络口令" });
+    assert.ok(await original.isVisible());
+    assert.equal(await original.isChecked(), false);
+    await guest.getByRole("button", { name: "连接网络", exact: true }).click();
+    await confirmPin(guest, first);
+    assert.equal(await guest.locator("#join-password").inputValue(), "");
+  }
+  await joinByInvite(oldCode);
+  assert.match(await guest.locator("#message").innerText(), /邀请码/);
+  assert.ok(!(await guest.locator("#message-box").textContent()).includes(oldCode));
+  assert.equal(await guest.locator("#auto-share").isChecked(), false);
+  assert.equal(await guest.locator("#choices input:checked").count(), 0);
+  assert.ok(await invite.textContent() === newCode);
+  await joinByInvite(newCode);
+  await guest.locator("#network").waitFor();
+  assert.equal(await guest.locator("#server").innerText(), address);
+  assert.ok(await guest.locator("#invite-panel").isHidden());
+  await message.filter({ hasText: "邀请码已使用或失效。需要时可再次邀请。" }).waitFor({ timeout: 20000 });
+  assert.equal(await invite.textContent(), "");
+  assert.ok(await page.locator("#invite-panel").isHidden());
+  const savedGuest = fs.readFileSync(path.join(work, "guest", "config.json"), "utf8");
+  for (const saved of [read(), savedGuest]) assert.ok(!saved.includes(oldCode) && !saved.includes(newCode));
+
+  await Promise.all([page, guest].map(client =>
+    client.locator("#online").filter({ hasText: /^1 台在线$/ }).waitFor({ timeout: 25000 })
+  ));
+  const left = await page.locator("#vip").innerText();
+  const right = await guest.locator("#vip").innerText();
+  assert.notEqual(left, right);
+  const peerIP = "#peers tbody tr:first-child td:nth-child(2)";
+  assert.equal(await page.locator(peerIP).innerText(), right);
+  assert.equal(await guest.locator(peerIP).innerText(), left);
   assert.deepEqual(errors, []);
 });

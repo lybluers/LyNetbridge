@@ -11,6 +11,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,17 +25,20 @@ type TrustError struct{ Pin string }
 func (e *TrustError) Error() string { return "请核对并确认服务器证书指纹 " + e.Pin }
 
 type Request struct {
-	Join    *Message `json:"join,omitempty"`
-	Subnets []string `json:"subnets,omitempty"`
-	Proof   []byte   `json:"proof,omitempty"`
+	Network *NetworkRequest `json:"network,omitempty"`
+	Join    *Message        `json:"join,omitempty"`
+	Subnets []string        `json:"subnets,omitempty"`
+	Proof   []byte          `json:"proof,omitempty"`
 }
 
 type Update struct {
-	Error   string   `json:"error,omitempty"`
-	VIP     string   `json:"vip,omitempty"`
-	Ticket  []byte   `json:"ticket,omitempty"`
-	Members []Member `json:"members,omitempty"`
-	Ready   bool     `json:"ready"`
+	InvitePending bool          `json:"invitePending,omitempty"`
+	Network       *NetworkReply `json:"network,omitempty"`
+	Error         string        `json:"error,omitempty"`
+	VIP           string        `json:"vip,omitempty"`
+	Ticket        []byte        `json:"ticket,omitempty"`
+	Members       []Member      `json:"members,omitempty"`
+	Ready         bool          `json:"ready"`
 }
 
 func Read(r io.Reader, v any, limit uint32) error {
@@ -63,10 +68,15 @@ func Write(w io.Writer, v any) error {
 	return err
 }
 
-type Client struct{ *tls.Conn }
+type Client struct {
+	*tls.Conn
+	mu            sync.Mutex // 心跳与本机发起的邀请共享已认证的 TLS 连接，不能交错读写。
+	invitePending atomic.Bool
+}
 
-func Dial(server, pin, token string, m Message) (*Client, Update, error) {
-	var u Update
+func (c *Client) InvitePending() bool { return c.invitePending.Load() }
+
+func dialTLS(server, pin string) (*Client, error) {
 	// 自签名证书使用显式 SHA-256 固定，首次探测在发送凭据之前中止。
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN}, InsecureSkipVerify: true,
 		VerifyConnection: func(s tls.ConnectionState) error {
@@ -89,11 +99,18 @@ func Dial(server, pin, token string, m Message) (*Client, Update, error) {
 		}}
 	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp4", server, cfg)
 	if err != nil {
-		return nil, u, dialError(err)
+		return nil, dialError(err)
 	}
-	c := &Client{conn}
+	return &Client{Conn: conn}, nil
+}
+
+func Dial(server, pin, token string, m Message) (*Client, Update, error) {
+	c, err := dialTLS(server, pin)
+	if err != nil {
+		return nil, Update{}, err
+	}
 	m.Token = token
-	u, err = c.exchange(Request{Join: &m})
+	u, err := c.exchange(Request{Join: &m})
 	if err == nil && (!ValidVIP(u.VIP) || len(u.Ticket) != 32) {
 		err = errors.New("服务器返回无效的地址或会话")
 	}
@@ -112,13 +129,21 @@ func (c *Client) Sync(subnets []string, proof []byte) (Update, error) {
 	return c.exchange(Request{Subnets: subnets, Proof: proof})
 }
 func (c *Client) exchange(req Request) (u Update, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	if err = Write(c, req); err == nil {
 		err = Read(c, &u, 1<<20)
 	}
-	if err == nil && u.Error != "" {
+	if err != nil {
+		// 部分读写失败后不能继续复用帧流，下一次同步会重新建立连接。
+		c.Close()
+		return Update{}, err
+	}
+	if u.Error != "" {
 		return Update{}, rejection(u.Error)
 	}
+	c.invitePending.Store(u.InvitePending)
 	return
 }
 

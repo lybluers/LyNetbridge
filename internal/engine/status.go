@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	rv "netbridge/internal/rendezvous"
 	"netbridge/internal/transport"
 )
 
@@ -56,16 +57,18 @@ type PeerStatus struct {
 // 按配置文件顺序输出所有已配置网络；Running=false 时 Error 携带启动失败原因
 // （Enabled=false 则为已停用，Error 为空）。
 type NetworkStatus struct {
-	Enabled     bool     `json:"enabled"`
-	Legacy      bool     `json:"legacy"`
-	AutoShare   bool     `json:"autoShare"`
-	Selected    []string `json:"selected"`
-	Routes      []string `json:"routes"`
-	Name        string   `json:"name"`
-	Server      string   `json:"server"`
-	ServerState string   `json:"serverState"` // lan|connecting|connected|unreachable；未运行时为空
-	VirtualIP   string   `json:"virtualIp"`
-	Running     bool     `json:"running"`
+	Independent   bool     `json:"independent,omitempty"`
+	InvitePending bool     `json:"invitePending"`
+	Enabled       bool     `json:"enabled"`
+	Legacy        bool     `json:"legacy"`
+	AutoShare     bool     `json:"autoShare"`
+	Selected      []string `json:"selected"`
+	Routes        []string `json:"routes"`
+	Name          string   `json:"name"`
+	Server        string   `json:"server"`
+	ServerState   string   `json:"serverState"` // lan|connecting|connected|unreachable；未运行时为空
+	VirtualIP     string   `json:"virtualIp"`
+	Running       bool     `json:"running"`
 	Diagnostic
 	MySubnets []string     `json:"mySubnets"`
 	Peers     []PeerStatus `json:"peers"`
@@ -96,7 +99,8 @@ func (e *Engine) Snapshot() Status {
 	for i := range e.cfg.Networks {
 		nc := &e.cfg.Networks[i]
 		nsSt := NetworkStatus{
-			Name: nc.Name, Enabled: nc.Enabled, Legacy: nc.Version != 2, AutoShare: nc.AutoShare, Selected: slices.Clone(nc.SharedSubnets),
+			Independent: nc.Server != "" && rv.Independent(nc.Token),
+			Name:        nc.Name, Enabled: nc.Enabled, Legacy: nc.Version != 2, AutoShare: nc.AutoShare, Selected: slices.Clone(nc.SharedSubnets),
 			Server:    nc.Server,
 			VirtualIP: nc.VirtualIP,
 			MySubnets: []string{}, Routes: []string{}, Peers: []PeerStatus{},
@@ -129,6 +133,9 @@ func (e *Engine) Snapshot() Status {
 			nsSt.Detail = strings.TrimSpace(nsSt.Detail + "\n" + d.Detail)
 		}
 		nsSt.Running = true
+		if ns.control != nil {
+			nsSt.InvitePending = ns.control.InvitePending()
+		}
 		nsSt.VirtualIP = ns.vip.String()
 		nsSt.ServerState = serverStateOf(ns)
 		now := time.Now()

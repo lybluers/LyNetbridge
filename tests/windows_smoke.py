@@ -42,6 +42,7 @@ def wait(check, message):
 def start(stack, work, name, exe, args, pattern, password=None):
     env = os.environ.copy()
     env.pop("NETBRIDGE_PASSWORD", None)
+    env.pop("NETBRIDGE_ALLOW_CREATE", None)
     if password is not None:
         env["NETBRIDGE_PASSWORD"] = password
     log = work / (name + ".log")
@@ -93,6 +94,16 @@ def online(a, b):
         assert peers[0]["virtualIp"] != network["virtualIp"]
         assert peers[0]["handshakeAgeSec"] >= 0
     return True
+
+
+def start_server(stack, work, password=None, port="0", allow_create=False):
+    args = ["-data", "server", "-port", port, "-status", "off"]
+    if allow_create:
+        args.append("-allow-create")
+    return start(
+        stack, work, "server", SERVER, args,
+        r"TCP/UDP=\S+:(\d+) SHA256=([0-9a-f]{64})", password,
+    )
 
 
 def start_client(stack, work, name):
@@ -166,6 +177,69 @@ def legacy_join(work, server, password, pin):
             assert (status["fingerprint"], active["virtualIp"], config["archived"]) == saved[name]
 
 
+def independent_join(work):
+    names = ("owner", "guest", "other", "original")
+    password = secrets.token_urlsafe(32)
+
+    def join(addr, **fields):
+        req = {"server": server, "subnets": [], **fields}
+        assert request(addr, "networks", req, 409)["pin"] == pin
+        assert not request(addr)["networks"]
+        req["pin"] = pin
+        assert request(addr, "networks", req)["ok"]
+
+    def verify(clients):
+        wait(lambda: online(*clients[:2]), "invited peers did not complete a mutual handshake")
+        identities = []
+        identity = json.loads((work / "server" / "identity.json").read_bytes())
+        sensitive = [password, code, identity["Key"], identity["Verifier"]]
+        output = [p.read_text(encoding="utf-8", errors="replace") for p in work.glob("*.log")]
+        for name, addr in zip(names, clients):
+            status = request(addr)
+            network, = status["networks"]
+            assert network["running"] and network["serverState"] == "connected"
+            assert network.get("independent", False) == (name != "original")
+            if name in ("other", "original"):
+                assert not network["peers"], f"{name} can see another network"
+            identities.append((status["fingerprint"], network["virtualIp"]))
+            saved = (work / name / "config.json").read_text(encoding="utf-8")
+            assert code not in saved and password not in saved
+            config = json.loads(saved)
+            sensitive.extend([config["privateKey"], config["networks"][0]["token"]])
+            output.extend([json.dumps(status), json.dumps(request(addr, "logs"))])
+        assert all(value not in text for text in output for value in sensitive), "secret in status or logs"
+        return identities
+
+    with ExitStack() as stack:
+        port, pin = start_server(stack, work, password, allow_create=True)
+        server = "127.0.0.1:" + port
+        clients = [start_client(stack, work, name) for name in names]
+        a, b, c, d = clients
+        join(a, create=True)
+        invite = request(a, "networks/main/invite", {})
+        code = invite["code"]
+        assert re.fullmatch(r"NB(-[A-HJ-NP-Z2-9]{4}){4}", code)
+        assert "token" not in invite
+        assert invite["expiresIn"] == 600 and invite["server"] == server
+        assert request(a)["networks"][0]["invitePending"]
+        join(b, invite=code.lower())
+        wait(lambda: not request(a)["networks"][0]["invitePending"], "spent invitation still pending")
+        replay = {"server": server, "invite": code, "pin": pin, "subnets": []}
+        error = request(c, "networks", replay, 400)
+        assert error["code"] == "invite" and code not in json.dumps(error)
+        assert not request(c)["networks"]
+        join(c, create=True)
+        join(d, password=password)
+        assert request(d, "networks/main/invite", {}, 400)["error"]
+        identities = verify(clients)
+
+    # Restart the server and all clients from disk, without a password or another invitation.
+    with ExitStack() as stack:
+        assert start_server(stack, work, port=port, allow_create=True) == (port, pin)
+        clients = [start_client(stack, work, name) for name in names]
+        assert verify(clients) == identities
+
+
 def main():
     if not __debug__ or sys.platform not in ("win32", "linux"):
         raise SystemExit("Run on Windows or Linux without -O")
@@ -176,16 +250,16 @@ def main():
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         work = Path(tmp)
         password = secrets.token_urlsafe(32)
-        port, pin = start(
-            stack, work, "server", SERVER,
-            ["-data", "server", "-port", "0", "-status", "off"],
-            r"TCP/UDP=\S+:(\d+) SHA256=([0-9a-f]{64})", password,
-        )
+        port, pin = start_server(stack, work, password)
         initial = stack.enter_context(ExitStack())
         clients = []
         for name in ("a", "b"):
             addr = start_client(initial, work, name)
             req = {"server": "127.0.0.1:" + port, "password": "incorrect"}
+            if name == "a":
+                create = {"server": req["server"], "pin": pin, "create": True, "subnets": []}
+                assert request(addr, "networks", create, 400)["code"] == "create_disabled"
+                assert not request(addr)["networks"]
             assert request(addr, "networks", req, 409)["pin"] == pin
             req["pin"] = pin
             assert "口令错误" in request(addr, "networks", req, 400)["error"]
@@ -206,6 +280,9 @@ def main():
         legacy_join(work, "127.0.0.1:" + port, password, pin)
     print("PASS in-app logs. Fake TUN: pin, wrong password, single network, mutual handshake, disable and leave")
     print("PASS automatic migration, changed server, failed join rollback, identity and sharing choices, restart and mutual reconnect")
+    with tempfile.TemporaryDirectory() as tmp:
+        independent_join(Path(tmp))
+    print("PASS single-use invitation, network isolation, mutual handshake, server and client restart, secret checks")
 
 
 if __name__ == "__main__":

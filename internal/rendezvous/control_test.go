@@ -3,8 +3,23 @@ package rendezvous
 import (
 	"bytes"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestInviteCode(t *testing.T) {
+	for range 256 {
+		code := NewInviteCode()
+		if len(code) != 22 || InviteCode(" \t"+strings.ToLower(code)+"\n") != code {
+			t.Fatal("generated invitation failed normalization")
+		}
+	}
+	for _, bad := range []string{"", "NB-", "NB-ABCD-EFGH-JKLM-NPQR-extra", "NB-ABCD-EFGH-JKLM-NP01", "NB-ABCD-EFGH-JKLM-NP\nR"} {
+		if InviteCode(bad) != "" {
+			t.Fatal("malformed invitation was accepted")
+		}
+	}
+}
 
 func TestJoinFrame(t *testing.T) {
 	const pass = "example-password"

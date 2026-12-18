@@ -46,6 +46,8 @@ func TestDialStages(t *testing.T) {
 		{"EOF after join", "register", ALPN, nil},
 		{"invalid session", "register", ALPN, &Update{}},
 		{"wrong password", "rejected", ALPN, &Update{Error: "网络口令错误，请检查后重试"}},
+		{"create on v2.0", "rejected", ALPN, &Update{Error: "网络口令错误，请检查后重试"}},
+		{"redeem changed pin", "pin_changed", ALPN, nil},
 		{"untrusted reply", "rejected", ALPN, &Update{Error: "请核对并确认服务器证书指纹 " + secret}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,10 +101,21 @@ func TestDialStages(t *testing.T) {
 			switch tc.name {
 			case "trust":
 				pin = ""
-			case "changed":
+			case "changed", "redeem changed pin":
 				pin = strings.Repeat("0", 64)
 			}
-			_, u, err := Dial(ln.Addr().String(), pin, secret, Message{})
+			var u Update
+			switch tc.name {
+			case "create on v2.0":
+				_, err = Network(ln.Addr().String(), pin, NetworkRequest{Action: CreateNetwork})
+				if err == nil || err.Error() != UpgradeServer {
+					t.Fatalf("expected upgrade prompt for old server, got %v", err)
+				}
+			case "redeem changed pin":
+				_, err = Network(ln.Addr().String(), pin, NetworkRequest{Action: RedeemInvite, Code: secret})
+			default:
+				_, u, err = Dial(ln.Addr().String(), pin, secret, Message{})
+			}
 			var trust *TrustError
 			if errors.As(err, &trust) {
 				if tc.name != "trust" || trust.Pin != Pin(der) {

@@ -50,6 +50,7 @@ func (s *Server) Listen(addr string) (string, error) {
 	mux.HandleFunc("GET /api/logs", s.handleLogs)
 	mux.HandleFunc("GET /api/localnets", s.handleLocalNets)
 	mux.HandleFunc("POST /api/networks", s.handleJoin)
+	mux.HandleFunc("POST /api/networks/{name}/invite", s.handleInvite)
 	mux.HandleFunc("DELETE /api/networks/{name}", s.handleLeave)
 	mux.HandleFunc("POST /api/networks/{name}/subnets", s.handleSubnets)
 	mux.HandleFunc("POST /api/networks/{name}/enabled", s.handleEnabled)
@@ -135,6 +136,15 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "1"})
+}
+
+func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
+	invite, err := s.eng.Invite(r.PathValue("name"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, invite)
 }
 
 func (s *Server) handleLeave(w http.ResponseWriter, r *http.Request) {

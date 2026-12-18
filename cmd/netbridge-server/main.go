@@ -23,6 +23,7 @@ var version = "dev"
 func main() {
 	showVersion := flag.Bool("version", false, "显示版本")
 	port := flag.Int("port", 8756, "TCP TLS 与 UDP 端口")
+	allowCreate := flag.Bool("allow-create", os.Getenv("NETBRIDGE_ALLOW_CREATE") == "1", "允许客户端免口令创建独立网络，公网用户也可使用中继")
 	statusAddr := flag.String("status", "127.0.0.1:8757", "HTTP 状态页监听地址（默认仅本机可访问；设为 off 关闭）")
 	verbose := flag.Bool("v", false, "输出调试日志")
 	data := flag.String("data", "netbridge-data", "服务器身份和口令验证信息目录")
@@ -44,6 +45,10 @@ func main() {
 	if err != nil {
 		logger.Error("服务器初始化失败", "err", err)
 		os.Exit(1)
+	}
+	if *allowCreate {
+		s.AllowCreate()
+		logger.Warn("已开放独立建网，能访问此服务的用户可创建各自的网络并使用中继")
 	}
 	if err := s.Listen(*port); err != nil {
 		fmt.Fprintln(os.Stderr, "启动失败:", err)

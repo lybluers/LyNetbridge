@@ -28,16 +28,20 @@
     <form id="panel" hidden autocomplete="off">
       <fieldset id="controls" disabled>
         <section id="join-card">
-          <h2 id="join-title">加入网络</h2>
-          <p id="join-hint">在两台电脑上填写相同的服务器地址和网络口令。连接成功后，下次启动会自动连接。</p>
+          <div class="row">
+            <h2 id="join-title">加入网络</h2>
+            <label id="create-label" class="check"><input id="create-network" type="checkbox">创建独立网络</label>
+          </div>
+          <p id="join-hint">填写与邀请方相同的服务器地址和收到的邀请码，也可以使用原网络口令。连接成功后，下次启动会自动连接。</p>
           <div class="fields">
             <label>服务器地址
               <input id="join-server" list="servers" placeholder="主机名或 IPv4，默认端口 8756" spellcheck="false" autocapitalize="off" required>
               <datalist id="servers"></datalist>
             </label>
-            <label>网络口令
-              <input id="join-password" type="password" placeholder="输入网络口令" autocomplete="off" required>
+            <label id="password-label"><span id="password-title">邀请码或网络口令</span>
+              <input id="join-password" type="password" placeholder="输入邀请码或网络口令" autocomplete="off" required>
             </label>
+            <label id="original-password-label" class="check" hidden><input id="original-password" type="checkbox">这是原网络口令</label>
           </div>
           <label class="check" id="lan-label"><input id="lan-only" type="checkbox">仅在同一局域网内连接，不使用服务器</label>
         </section>
@@ -47,11 +51,22 @@
             <h2>我的网络</h2>
             <span id="server-state" class="state"></span>
             <div class="actions">
+              <button id="invite-btn" type="button" hidden>邀请设备</button>
               <button id="switch-btn" type="button" class="secondary">切换网络</button>
               <button id="enable-btn" type="button">启用</button>
               <button id="disable-btn" type="button" class="secondary">停用</button>
               <button id="leave-btn" type="button" class="link danger">退出网络</button>
             </div>
+          </div>
+          <div id="invite-panel" hidden>
+            <div class="row">
+              <h3>一次性邀请码</h3>
+              <code id="invite-code"></code>
+              <button id="copy-invite" type="button" class="link">复制邀请码</button>
+              <button id="close-invite" type="button" class="link">关闭</button>
+            </div>
+            <p>请在另一台电脑上填写同一服务器地址 <b id="invite-server"></b>，再输入此邀请码。</p>
+            <p>仅可使用一次，<span id="invite-expiry"></span>。重新生成会使旧码失效。</p>
           </div>
           <dl>
             <div><dt>本机虚拟 IP</dt><dd id="vip"></dd></div>

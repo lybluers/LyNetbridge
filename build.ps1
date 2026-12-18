@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 # 从 Windows 构建两个 amd64 平台的客户端和服务端，并执行本机 Go 测试。
-param([string]$GoExe, [switch]$UbuntuServer)
+param([string]$GoExe, [switch]$UbuntuServer, [ValidatePattern('^[a-zA-Z0-9_.+-]+$')][string]$Version)
 
 $ErrorActionPreference = 'Stop'
 
@@ -38,8 +38,7 @@ foreach ($name in 'GOOS', 'GOARCH', 'GOAMD64', 'CGO_ENABLED') {
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    $version = 'v2-dev'
-    if ((Test-Path -LiteralPath '.git') -and (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+    if (!$Version -and (Test-Path -LiteralPath '.git') -and (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)) {
         try {
             $description = & git.exe describe --tags --always 2>$null
             if ($LASTEXITCODE -eq 0 -and $description -match '^[a-zA-Z0-9_.+-]+$') {
@@ -50,6 +49,7 @@ try {
         }
     }
 
+    if (!$Version) { $Version = 'v2-dev' }
     New-Item -ItemType Directory -Force -Path build | Out-Null
     $ldflags = "-s -w -X main.version=$version"
     $env:GOARCH = 'amd64'

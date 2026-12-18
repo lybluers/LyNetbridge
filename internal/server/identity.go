@@ -24,7 +24,7 @@ type credentials struct {
 	Verifier    []byte
 }
 
-// Open 在本机预置唯一网络的口令，禁止公网第一个 JOIN 抢注。
+// Open 预置原有口令网络。独立建网需在 Listen 之前显式开启。
 func Open(dir, password string, log *slog.Logger) (*Server, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
@@ -75,7 +75,11 @@ func Open(dir, password string, log *slog.Logger) (*Server, error) {
 	if err != nil || len(id.Key) != ed25519.PrivateKeySize || len(id.Verifier) != 32 || !id.Key.Public().(ed25519.PublicKey).Equal(crt.PublicKey) {
 		return nil, fmt.Errorf("服务器身份文件损坏，请恢复备份")
 	}
-	s := &Server{log: log, members: map[string]*member{}, tickets: map[[32]byte]*member{}, conns: map[net.Conn]bool{}, cert: tls.Certificate{Certificate: [][]byte{id.Certificate}, PrivateKey: id.Key}, verifier: id.Verifier}
+	s := &Server{
+		log: log, members: map[memberKey]*member{}, sources: map[relaySource]*member{},
+		invites: map[[32]byte]invitation{}, tickets: map[[32]byte]*member{}, conns: map[net.Conn]bool{},
+		cert: tls.Certificate{Certificate: [][]byte{id.Certificate}, PrivateKey: id.Key}, verifier: id.Verifier,
+	}
 	if password != "" && !s.valid(rendezvous.DeriveToken(s.Pin(), password)) {
 		return nil, fmt.Errorf("NETBRIDGE_PASSWORD 与已保存口令不符，请使用原口令或取消该变量")
 	}

@@ -31,6 +31,8 @@ func (e *Engine) JoinNetwork(name, server, password string) error {
 
 // JoinRequest 兼容旧面板传入的 migrate，新面板按服务器地址自动匹配历史设置。
 type JoinRequest struct {
+	Create    bool     `json:"create"`
+	Invite    string   `json:"invite"`
 	Server    string   `json:"server"`
 	Password  string   `json:"password"`
 	Pin       string   `json:"pin"`
@@ -88,8 +90,15 @@ func (req JoinRequest) sharing(previous *config.NetworkConfig) (bool, []string, 
 func (e *Engine) Join(name string, req JoinRequest) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if strings.TrimSpace(req.Password) == "" || name == "" {
-		return fmt.Errorf("口令不能为空")
+	if req.Create && (strings.TrimSpace(req.Server) == "" || req.Password != "" || req.Invite != "") {
+		return fmt.Errorf("创建独立网络只需填写服务器地址，请勿同时输入口令")
+	}
+	code := rv.InviteCode(req.Invite)
+	if req.Invite != "" && (strings.TrimSpace(req.Server) == "" || req.Password != "" || code == "") {
+		return &problem{"invite", "请填写服务器地址，并粘贴完整的 NB- 开头的邀请码。", nil}
+	}
+	if name == "" || (!req.Create && code == "" && strings.TrimSpace(req.Password) == "") {
+		return fmt.Errorf("请输入邀请码或网络口令")
 	}
 	if req.Replace {
 		if len(e.cfg.Networks) != 1 || e.cfg.Networks[0].Version != 2 || req.Migrate != "" {
@@ -129,6 +138,19 @@ func (e *Engine) Join(name string, req JoinRequest) error {
 	if server == "" {
 		nc.Pin = ""
 		nc.Token = rv.DeriveToken("lan", req.Password)
+	} else if req.Create || code != "" {
+		if err := validateServer(server); err != nil {
+			return err
+		}
+		action := rv.RedeemInvite
+		if req.Create {
+			action = rv.CreateNetwork
+		}
+		reply, err := rv.Network(server, nc.Pin, rv.NetworkRequest{Action: action, Code: code})
+		if err != nil {
+			return connectionProblem(server, err)
+		}
+		nc.Token = reply.Token
 	} else if nc.Pin != "" {
 		nc.Token = rv.DeriveToken(nc.Pin, req.Password)
 	}
@@ -136,10 +158,19 @@ func (e *Engine) Join(name string, req JoinRequest) error {
 	if req.Replace && nc.Server == previous.Server && nc.Pin == previous.Pin && nc.Token == previous.Token {
 		nc.VirtualIP, nc.Aliases = previous.VirtualIP, previous.Aliases
 	}
+	err = e.connectAndSave(nc, next)
+	if err != nil && server != "" && code != "" {
+		d := Describe(err)
+		return &problem{d.Code, d.Error + "\n本次邀请码已使用。排除问题后，请对方重新生成邀请码。", err}
+	}
+	return err
+}
+
+func (e *Engine) connectAndSave(nc config.NetworkConfig, next *config.Config) error {
 	if e.started {
 		return e.activate(nc, next)
 	}
-	if server != "" {
+	if nc.Server != "" {
 		ns := &netState{cfg: nc, transport: transport.New(e.pub)}
 		if err := e.dial(ns); err != nil {
 			return err
@@ -149,6 +180,26 @@ func (e *Engine) Join(name string, req JoinRequest) error {
 	}
 	next.Networks = []config.NetworkConfig{nc}
 	return e.commit(next)
+}
+
+type Invitation struct {
+	Code      string `json:"code"`
+	Server    string `json:"server"`
+	ExpiresIn int    `json:"expiresIn"`
+}
+
+func (e *Engine) Invite(name string) (Invitation, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ns := e.active
+	if ns == nil || ns.name != name || serverStateOf(ns) != SrvStateConnected || !rv.Independent(ns.cfg.Token) {
+		return Invitation{}, fmt.Errorf("请先连接到独立网络，再邀请其他设备")
+	}
+	r, err := ns.control.Invite()
+	if err != nil {
+		return Invitation{}, connectionProblem(ns.cfg.Server, err)
+	}
+	return Invitation{Code: r.Code, Server: ns.cfg.Server, ExpiresIn: r.ExpiresIn}, nil
 }
 
 func (e *Engine) LeaveNetwork(name string) error {

@@ -42,8 +42,12 @@ async function page(t, networks = []) {
     $("join-server").dispatchEvent(new window.Event("input"));
     $("join-server").dispatchEvent(new window.Event("change"));
   };
-  const submit = async () => {
-    $("join-password").value = "secret";
+  const enter = password => {
+    $("join-password").value = password;
+    $("join-password").dispatchEvent(new window.Event("input", { bubbles: true }));
+  };
+  const submit = async (password = "secret") => {
+    enter(password);
     $("join-btn").click();
     await flush();
   };
@@ -51,7 +55,7 @@ async function page(t, networks = []) {
   window.eval(read("app.js") + "\nwindow.poll = refresh;");
   await flush();
   assert.equal($("panel").hidden, false);
-  return { $, status, posts, replies, server, submit, checked, answer, poll: window.poll };
+  return { window, $, status, posts, replies, server, enter, submit, checked, answer, poll: window.poll };
 }
 
 test("新旧配置共用加入表单，预填地址可以修改，刷新保留输入与手动共享", async t => {
@@ -128,6 +132,247 @@ const connected = {
   mySubnets: [office], routes: [], peers: [], serverState: "connected"
 };
 const pin = "a".repeat(64);
+const independent = { ...connected, server: "office.example:8756", independent: true };
+const invitation = { code: "NB-ABCD-EFGH-JKLM-NPQR", expiresIn: 600, server: independent.server };
+
+test("创建独立网络无需口令，确认指纹后仅在首次连上时自动生成邀请码", async t => {
+  const { $, status, replies, answer, poll, posts, checked } = await page(t, [previous]);
+  $("join-password").value = "do not send";
+  $("create-network").click();
+  assert.equal($("join-password").value, "");
+  assert.equal($("password-label").hidden, true);
+  assert.equal($("lan-only").disabled, true);
+  assert.equal($("join-btn").textContent, "创建网络");
+  assert.equal($("join-server").value, previous.server);
+  assert.deepEqual(checked(), [office]);
+  replies.push([409, { pin }], [409, { pin }], [200, { ok: "1" }], [200, invitation]);
+  $("join-btn").click();
+  await flush();
+  await answer("cancel");
+  const body = { server: previous.server, create: true, subnets: [office] };
+  assert.deepEqual(posts, [["/api/networks", "POST", body]]);
+  assert.equal($("create-network").checked, true);
+  $("join-btn").click();
+  await flush();
+  status.networks = [{ ...independent, serverState: "connecting" }];
+  await answer("trust");
+  assert.deepEqual(posts[2][2], { ...body, pin });
+  assert.equal(posts.length, 3);
+  assert.equal($("invite-btn").hidden, true);
+  status.networks = [independent];
+  await poll();
+  await poll();
+  assert.deepEqual(posts.slice(3), [["/api/networks/main/invite", "POST", {}]]);
+  assert.equal($("invite-panel").hidden, false);
+  assert.equal($("invite-code").textContent, invitation.code);
+  assert.equal($("invite-server").textContent, independent.server);
+  assert.match($("invite-expiry").textContent, /有效期 10 分钟/);
+  status.networks = [{ ...independent, serverState: "unreachable" }];
+  await poll();
+  assert.equal($("invite-btn").hidden, true);
+  assert.equal($("invite-code").textContent, "");
+  status.networks = [independent];
+  await poll();
+  assert.equal(posts.length, 4);
+  assert.equal($("invite-btn").hidden, false);
+  assert.equal($("invite-panel").hidden, true);
+});
+
+test("切换到创建模式可从仅局域网恢复，未选服务器不能创建，首次发码失败可重试", async t => {
+  const lan = { ...connected, server: "", serverState: "lan", selected: [] };
+  const { $, status, replies, server, posts, answer } = await page(t, [lan]);
+  $("switch-btn").click();
+  assert.equal($("join-server").disabled, true);
+  assert.equal($("password-title").textContent, "网络口令");
+  $("create-network").click();
+  assert.equal($("join-server").disabled, false);
+  $("join-btn").click();
+  await flush();
+  assert.equal(posts.length, 0);
+  server(independent.server);
+  replies.push([409, { pin }], [200, { ok: "1" }], [400, { error: "服务端不支持邀请，请更新。" }], [200, invitation]);
+  $("join-btn").click();
+  await flush();
+  status.networks = [independent];
+  await answer("trust");
+  assert.deepEqual(posts[1][2], { server: independent.server, create: true, subnets: [], replace: true, pin });
+  assert.equal($("network").hidden, false);
+  assert.match($("message").textContent, /请更新/);
+  assert.equal($("invite-code").textContent, "");
+  $("invite-btn").click();
+  await flush();
+  assert.equal($("invite-code").textContent, invitation.code);
+  assert.equal($("message").textContent, "");
+});
+
+test("邀请码与旧口令共用密码框，原样提交并保留指纹验证和共享选项，加入后不自动发码", async t => {
+  const { $, status, server, replies, answer, submit, posts } = await page(t);
+  server(invitation.server);
+  $("create-network").click();
+  $("create-network").click();
+  assert.equal($("password-label").hidden, false);
+  assert.equal($("join-password").type, "password");
+  assert.match($("password-title").textContent, /邀请码/);
+  $("clear-share").click();
+  replies.push([409, { pin }], [200, { ok: "1" }]);
+  await submit(invitation.code);
+  status.networks = [independent];
+  await answer("trust");
+  const body = { server: invitation.server, invite: invitation.code, subnets: [] };
+  assert.deepEqual(posts.map(p => p[2]), [body, { ...body, pin }]);
+  assert.equal($("join-password").value, "");
+  assert.equal($("original-password-label").hidden, true);
+  assert.equal($("original-password").checked, false);
+  assert.equal($("invite-btn").hidden, false);
+  assert.equal($("invite-panel").hidden, true);
+});
+
+test("NB- 前缀默认作为邀请码，明确勾选才按原口令发送，保留大小写、空格及指纹确认", async t => {
+  const { $, enter, server, posts, replies, poll, answer } = await page(t);
+  server(independent.server);
+  const password = "  " + invitation.code.toLowerCase() + "  ";
+  const original = $("original-password");
+  const label = $("original-password-label");
+  assert.equal(label.hidden, true);
+  enter(password);
+  assert.equal(label.hidden, false);
+  assert.equal(original.checked, false);
+  original.click();
+  await poll();
+  assert.equal(original.checked, true);
+  replies.push([409, { pin }], [409, { pin }], [400, { error: "网络口令错误。" }]);
+  $("join-btn").click();
+  await flush();
+  await answer("cancel");
+  assert.equal(label.hidden, true);
+  assert.equal(original.checked, false);
+  enter(password);
+  original.click();
+  $("join-btn").click();
+  await flush();
+  await answer("trust");
+  const body = { server: independent.server, password, autoShare: true };
+  assert.deepEqual(posts.map(p => p[2]), [body, body, { ...body, pin }]);
+  assert.equal(original.checked, false);
+  assert.equal(label.hidden, true);
+  enter(password);
+  $("join-btn").click();
+  await flush();
+  assert.deepEqual(posts[3][2], { server: independent.server, invite: password, autoShare: true });
+});
+
+test("清空、切换到仅局域网或取消切换都重置口令选项，仅局域网始终按口令连接", async t => {
+  const { $, enter, posts } = await page(t, [connected]);
+  const original = $("original-password");
+  const label = $("original-password-label");
+  $("switch-btn").click();
+  enter("NB-test");
+  original.click();
+  enter("");
+  assert.equal(original.checked, false);
+  assert.equal(label.hidden, true);
+  enter("NB-test");
+  original.click();
+  $("cancel-switch-btn").click();
+  assert.equal(original.checked, false);
+  $("switch-btn").click();
+  enter(invitation.code);
+  original.click();
+  $("lan-only").click();
+  assert.equal(original.checked, false);
+  assert.equal(label.hidden, true);
+  $("join-btn").click();
+  await flush();
+  assert.deepEqual(posts[0][2], { server: "", password: invitation.code, replace: true, subnets: [office] });
+});
+
+test("服务端标记邀请码失效后自动清除，未展示邀请码时不弹出提示", async t => {
+  const { $, replies, poll, status } = await page(t, [{ ...independent, invitePending: false }]);
+  assert.equal($("message").textContent, "");
+  status.networks[0].invitePending = true;
+  replies.push([200, invitation]);
+  $("invite-btn").click();
+  await flush();
+  await poll();
+  assert.equal($("invite-code").textContent, invitation.code);
+  status.networks[0].invitePending = false;
+  await poll();
+  assert.equal($("invite-panel").hidden, true);
+  assert.equal($("invite-code").textContent, "");
+  assert.equal($("copy-invite").onclick, null);
+  assert.equal($("invite-btn").textContent, "邀请设备");
+  assert.equal($("message").textContent, "邀请码已使用或失效。需要时可再次邀请。");
+  $("switch-btn").click();
+  $("cancel-switch-btn").click();
+  await poll();
+  assert.equal($("message").textContent, "");
+});
+
+test("邀请复制、重新生成、过期及关闭时清理敏感内容，不重置未保存的共享选择", async t => {
+  const { window, $, checked, replies, poll } = await page(t, [independent]);
+  let clipboard, expire;
+  window.navigator.clipboard = { writeText: async text => { clipboard = text; } };
+  const schedule = window.setTimeout;
+  window.setTimeout = (fn, delay) => {
+    if (delay === invitation.expiresIn * 1000) expire = fn;
+    else return schedule(fn, delay);
+  };
+  $("clear-share").click();
+  const issue = async data => {
+    replies.push([200, data]);
+    $("invite-btn").click();
+    await flush();
+  };
+  await issue(invitation);
+  await $("copy-invite").onclick();
+  assert.equal(clipboard, invitation.code);
+  const next = { ...invitation, code: "NB-ABCD-EFGH-JKLM-2345" };
+  await issue(next);
+  await poll();
+  assert.equal($("invite-code").textContent, next.code);
+  assert.equal($("copy-invite").textContent, "复制邀请码");
+  assert.ok(!window.document.body.textContent.includes(invitation.code));
+  await $("copy-invite").onclick();
+  assert.equal(clipboard, next.code);
+  expire();
+  assert.equal($("invite-code").textContent, "");
+  assert.equal($("copy-invite").onclick, null);
+  assert.match($("message").textContent, /过期/);
+  await issue(invitation);
+  $("close-invite").click();
+  assert.equal($("invite-panel").hidden, true);
+  assert.equal($("invite-code").textContent, "");
+  assert.deepEqual(checked(), []);
+});
+
+test("旧口令、仅局域网、停用、切换中或本机离线时不提供邀请", async t => {
+  const { window, $, replies, poll, status } = await page(t, [connected]);
+  assert.equal($("invite-btn").hidden, true);
+  for (const net of [
+    { ...independent, running: false }, { ...independent, enabled: false },
+    { ...independent, server: "", serverState: "lan" }
+  ]) {
+    status.networks = [net];
+    await poll();
+    assert.equal($("invite-btn").hidden, true);
+  }
+  status.networks = [independent];
+  await poll();
+  replies.push([200, invitation], [200, invitation]);
+  $("invite-btn").click();
+  await flush();
+  $("switch-btn").click();
+  assert.equal($("invite-btn").hidden, true);
+  assert.equal($("invite-code").textContent, "");
+  $("cancel-switch-btn").click();
+  $("invite-btn").click();
+  await flush();
+  assert.equal($("invite-code").textContent, invitation.code);
+  window.fetch = async () => { throw new Error("offline"); };
+  await poll();
+  assert.equal($("invite-btn").hidden, true);
+  assert.equal($("invite-code").textContent, "");
+});
 
 test("取消指纹确认不会再次提交，核对后使用相同地址和共享选项连接", async t => {
   const { $, posts, replies, answer, submit, status, server } = await page(t, [previous]);

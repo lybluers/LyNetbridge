@@ -1,4 +1,4 @@
-// Package server 提供单网络 TLS 协调及 WireGuard UDP 中继。
+// Package server 按网络隔离 TLS 协调及 WireGuard UDP 中继。
 package server
 
 import (
@@ -18,25 +18,35 @@ import (
 
 type member struct {
 	rv.Member
+	key               memberKey
 	conn              net.Conn
 	ticket, challenge [32]byte
+	inviteHash        [32]byte
 	pending           netip.AddrPort
 	expires           time.Time
 	endpoint          netip.AddrPort
 	last              time.Time
 }
+type memberKey struct{ network, fp string }
+type relaySource struct {
+	addr netip.AddrPort
+	fp   string
+}
 type Server struct {
-	log      *slog.Logger
-	cert     tls.Certificate
-	verifier []byte
-	mu       sync.Mutex
-	members  map[string]*member
-	tickets  map[[32]byte]*member
-	conns    map[net.Conn]bool
-	udp      *net.UDPConn
-	tcp      net.Listener
-	closed   bool
-	wg       sync.WaitGroup
+	log         *slog.Logger
+	cert        tls.Certificate
+	verifier    []byte
+	mu          sync.Mutex
+	members     map[memberKey]*member
+	sources     map[relaySource]*member
+	allowCreate bool
+	invites     map[[32]byte]invitation
+	tickets     map[[32]byte]*member
+	conns       map[net.Conn]bool
+	udp         *net.UDPConn
+	tcp         net.Listener
+	closed      bool
+	wg          sync.WaitGroup
 }
 
 func (s *Server) valid(token string) bool {
@@ -138,9 +148,8 @@ func (s *Server) session(c *tls.Conn) {
 	defer func() {
 		s.mu.Lock()
 		delete(s.conns, c)
-		if m != nil && s.members[m.FP] == m {
-			delete(s.members, m.FP)
-			delete(s.tickets, m.ticket)
+		if m != nil && s.members[m.key] == m {
+			s.remove(m)
 		}
 		s.mu.Unlock()
 		c.Close()
@@ -156,34 +165,50 @@ func (s *Server) session(c *tls.Conn) {
 		}
 		var u rv.Update
 		s.mu.Lock()
-		if m == nil {
+		if req.Network != nil {
+			if req.Join != nil || req.Proof != nil || req.Subnets != nil {
+				u.Error = "会话已失效"
+			} else {
+				u.Network, u.Error = s.network(m, req.Network, time.Now())
+			}
+		} else if m == nil {
 			m, u.Error = s.register(c, req.Join)
 			if m != nil {
 				u.Ticket = m.ticket[:]
 			}
-		} else if s.members[m.FP] != m || req.Join != nil {
+		} else if s.members[m.key] != m || req.Join != nil {
 			u.Error = "会话已失效"
 		} else if err := rv.Validate(req.Subnets); err != nil {
 			u.Error = err.Error()
 		} else {
 			if len(req.Proof) == 32 && m.pending.IsValid() && time.Now().Before(m.expires) && hmac.Equal(req.Proof, m.challenge[:]) {
-				m.endpoint = m.pending
-				m.Addr = m.pending.String()
-				m.pending = netip.AddrPort{}
-				m.last = time.Now()
+				src := relaySource{m.pending, m.FP}
+				if other := s.sources[src]; other != nil && other != m && other.ready() {
+					u.Error = "会话已失效"
+				} else {
+					s.forgetSource(m)
+					s.sources[src] = m
+					m.endpoint = m.pending
+					m.Addr = m.pending.String()
+					m.pending = netip.AddrPort{}
+					m.last = time.Now()
+				}
 			}
 			m.Subnets = req.Subnets
 		}
 		if m != nil && u.Error == "" {
+			if invite, ok := s.invites[m.inviteHash]; ok {
+				u.InvitePending = invite.by == m.key && time.Now().Before(invite.expires)
+			}
 			u.VIP = m.VirtualIP
 			u.Ready = m.ready()
-			if u.Ready {
-				u.Members = s.snapshot()
+			if u.Ready && req.Network == nil {
+				u.Members = s.snapshot(m)
 			}
 		}
 		s.mu.Unlock()
 		c.SetWriteDeadline(time.Now().Add(4 * time.Second))
-		if rv.Write(c, u) != nil || u.Error != "" {
+		if rv.Write(c, u) != nil || m == nil || (u.Error != "" && u.Error != rv.InviteLimit && u.Error != rv.InviteUnavailable) {
 			return
 		}
 		c.SetReadDeadline(time.Now().Add(20 * time.Second))
@@ -191,35 +216,59 @@ func (s *Server) session(c *tls.Conn) {
 }
 
 func (m *member) ready() bool { return m.endpoint.IsValid() && time.Since(m.last) < 25*time.Second }
-func (s *Server) snapshot() []rv.Member {
+func (s *Server) forgetSource(m *member) {
+	src := relaySource{m.endpoint, m.FP}
+	if s.sources[src] == m {
+		delete(s.sources, src)
+	}
+}
+func (s *Server) remove(m *member) {
+	s.forgetSource(m)
+	delete(s.members, m.key)
+	delete(s.tickets, m.ticket)
+}
+func (s *Server) snapshot(viewer *member) []rv.Member {
 	list := []rv.Member{}
 	for _, peer := range s.members {
-		if peer.ready() {
+		if (viewer == nil || peer.key.network == viewer.key.network) && peer.ready() {
 			list = append(list, peer.Member)
 		}
 	}
 	return list
 }
 func (s *Server) register(c net.Conn, j *rv.Message) (*member, string) {
-	if j == nil || !s.valid(j.Token) {
+	if j == nil {
+		return nil, "网络口令错误，请检查后重试"
+	}
+	key := memberKey{fp: j.FP}
+	if rv.Independent(j.Token) {
+		if !s.allowCreate {
+			return nil, rv.CreateDisabled
+		}
+		var ok bool
+		if key.network, ok = s.networkID(j.Token); !ok {
+			return nil, rv.InvalidNetwork
+		}
+	} else if !s.valid(j.Token) {
 		return nil, "网络口令错误，请检查后重试"
 	}
 	pub, err := identity.DecodeKey(j.Pub)
 	if err != nil || identity.Fingerprint(pub) != j.FP || len(j.Name) > 128 {
 		return nil, "节点信息无效"
 	}
-	if old := s.members[j.FP]; old != nil {
+	if old := s.members[key]; old != nil {
 		if old.Pub != j.Pub {
 			return nil, "公钥指纹冲突"
 		}
 		old.conn.SetDeadline(time.Now())
-		delete(s.tickets, old.ticket)
-		delete(s.members, old.FP)
+		s.remove(old)
 		j.VirtualIP = old.VirtualIP
 	}
 	used := map[string]bool{}
 	for _, other := range s.members {
-		used[other.VirtualIP] = true
+		if other.key.network == key.network {
+			used[other.VirtualIP] = true
+		}
 	}
 	vip := j.VirtualIP
 	if !rv.ValidVIP(vip) || used[vip] {
@@ -239,7 +288,8 @@ func (s *Server) register(c net.Conn, j *rv.Message) (*member, string) {
 	}
 	m := &member{Member: rv.Member{Overlay: j.Overlay, FP: j.FP, Pub: j.Pub, Name: j.Name, VirtualIP: vip, Online: true}, conn: c}
 	rand.Read(m.ticket[:])
-	s.members[j.FP] = m
+	m.key = key
+	s.members[key] = m
 	s.tickets[m.ticket] = m
 	return m, ""
 }
@@ -262,18 +312,25 @@ func (s *Server) datagrams() {
 		switch {
 		case buf[3] == 1 && n == 36:
 			if m := s.tickets[[32]byte(buf[4:36])]; m != nil {
-				m.pending = from
-				rand.Read(m.challenge[:])
-				m.expires = time.Now().Add(8 * time.Second)
+				// 重试包可能先于第一份 TLS 证明抵达。同一端点的未完成验证复用挑战，
+				// 不延长有效期，已验证或来源变化后仍须使用新挑战。
+				if m.pending != from || !time.Now().Before(m.expires) {
+					m.pending = from
+					rand.Read(m.challenge[:])
+					m.expires = time.Now().Add(8 * time.Second)
+				}
 				dst = from
 				data = append([]byte{'N', 'B', 2, 1}, m.challenge[:]...)
 			}
 		case buf[3] == 2 && n > 20:
-			a := s.members[hex.EncodeToString(buf[12:20])]
-			b := s.members[hex.EncodeToString(buf[4:12])]
-			if a != nil && b != nil && a != b && a.ready() && b.ready() && a.endpoint == from {
-				dst = b.endpoint
-				data = buf[:n]
+			// 从已完成 UDP 验证的源端点确定网络，数据包不能指定网络。
+			a := s.sources[relaySource{from, hex.EncodeToString(buf[12:20])}]
+			if a != nil && a.ready() {
+				b := s.members[memberKey{a.key.network, hex.EncodeToString(buf[4:12])}]
+				if b != nil && a != b && b.ready() {
+					dst = b.endpoint
+					data = buf[:n]
+				}
 			}
 		}
 		s.mu.Unlock()
@@ -285,5 +342,5 @@ func (s *Server) datagrams() {
 func (s *Server) Stats() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return map[string]any{"members": s.snapshot(), "protocol": rv.ALPN}
+	return map[string]any{"members": s.snapshot(nil), "protocol": rv.ALPN, "allowCreate": s.allowCreate}
 }

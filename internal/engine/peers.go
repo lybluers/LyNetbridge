@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -82,6 +83,11 @@ func (e *Engine) configure(ns *netState, p *peerState, allowed []netip.Prefix) e
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "public_key=%x\nreplace_allowed_ips=true\nallowed_ip=%s/32\n", p.pub, p.vip)
+	if rv.Independent(ns.cfg.Token) {
+		// 节点可在同一服务器切换网络。即使两端设备密钥相同，隧道握手也必须匹配当前网络。
+		psk := sha256.Sum256([]byte("netbridge/wireguard/v1/" + ns.cfg.Token))
+		fmt.Fprintf(&sb, "preshared_key=%x\n", psk)
+	}
 	for _, s := range allowed {
 		fmt.Fprintf(&sb, "allowed_ip=%s\n", s)
 	}

@@ -49,7 +49,8 @@ func dialError(err error) error {
 // 仅传递协议中已知的原因，避免服务端回显凭据或伪造本机提示。
 func rejection(message string) error {
 	switch message {
-	case "网络口令错误，请检查后重试", "节点信息无效", "公钥指纹冲突", "虚拟网段地址已用完", "会话已失效":
+	case "网络口令错误，请检查后重试", "节点信息无效", "公钥指纹冲突", "虚拟网段地址已用完", "会话已失效",
+		CreateDisabled, InvalidInvite, InvalidNetwork, InviteUnavailable, InviteLimit, UpgradeServer:
 	default:
 		message = "服务器拒绝了加入请求"
 	}

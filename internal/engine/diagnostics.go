@@ -104,6 +104,18 @@ func connectionProblem(server string, err error) error {
 		return issue("certificate_time", "服务器证书已过期或尚未生效。\n请核对本机和服务器的日期与时间，再请管理员检查服务器证书。")
 	case rv.StageRejected:
 		switch c.Err.Error() {
+		case rv.CreateDisabled:
+			return issue("create_disabled", "这台服务器未开启独立建网。请管理员启用后再试，或使用原网络口令加入。")
+		case rv.InvalidInvite:
+			return issue("invite", "邀请码无效、已使用或已过期。请核对服务器地址，并请对方重新生成邀请码。")
+		case rv.InvalidNetwork:
+			return issue("network", "本机保存的独立网络凭据无效。请联系同一网络的设备重新邀请你。")
+		case rv.InviteUnavailable:
+			return issue("invite_unavailable", "服务器还未确认本机在线。请检查连接，稍后重新生成邀请码。")
+		case rv.InviteLimit:
+			return issue("invite_limit", "服务器上待使用的邀请码过多，请稍后重试。")
+		case rv.UpgradeServer:
+			return issue("upgrade", "这台服务器不支持独立建网和邀请码，请将服务端升级到 v2.1 或更新版本。")
 		case "网络口令错误，请检查后重试":
 			return issue("password", "网络口令错误。请重新输入服务端设置的口令，注意大小写和空格。")
 		case "虚拟网段地址已用完":

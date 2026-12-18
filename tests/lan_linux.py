@@ -130,7 +130,7 @@ def test():
         launch('d'+n,"python3","-c",device,n)
     # A static route may cover an advertised /24 even without a matching local address.
     run("b","ip","route","add","192.168.10.0/23","via","198.18.0.5")
-    server_args=(str(root/'build/netbridge-server-linux-amd64'),'-data',str(work/'server'))
+    server_args=(str(root/'build/netbridge-server-linux-amd64'),'-data',str(work/'server'),'-allow-create')
     srv=launch('s',*server_args,password=True)
     nodes={}
     for n in ['a','b']:
@@ -145,9 +145,15 @@ def test():
         req['pin']=r['pin']
         assert '口令错误' in api(n,'networks',req)['error']
         assert not api(n)['networks']
-        req['password']='test-bridge'
+        if n=='a':
+            req.pop('password')
+            req['create']=True
+        else:
+            req.pop('password')
+            req['invite']=api('a','networks/main/invite',{})['code']
         result=api(n,'networks',req)
         assert 'ok' in result,result
+        assert api(n)['networks'][0]['independent']
     def ready(n):
         s=api(n)['networks'][0]
         return s['peers'] and s['peers'][0]['online'] and s['routes']

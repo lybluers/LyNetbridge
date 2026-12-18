@@ -35,8 +35,11 @@ section + section:not(#network) { border-top: 1px solid var(--line); }
 #join-card { border: 0; padding-block: 25px; }
 #sharing { padding-bottom: 12px; }
 .row { gap: 12px; flex-wrap: wrap; }
-.actions, #clear-share { margin-left: auto; gap: 8px; }
+.actions, #clear-share, #create-label, #close-invite { margin-left: auto; gap: 8px; }
+#create-label { color: var(--blue); font-size: 14px; }
 .fields { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; margin-top: 18px; }
+.fields:has(#password-label[hidden]) { grid-template-columns: 1fr; }
+#original-password-label { grid-column: -2 / -1; justify-self: start; margin-top: -6px; color: var(--muted); }
 label { display: grid; gap: 6px; font-size: 13px; }
 input, button { font: inherit; }
 input:not([type=checkbox]) {
@@ -99,6 +102,10 @@ footer button { padding: 10px 24px; min-width: 108px; }
 .state, #online, dt, th { color: var(--muted); font-size: 13px; }
 .state::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; background: currentColor; border-radius: 50%; }
 .ok { color: var(--green); }
+#invite-panel { margin-top: 18px; padding: 14px 16px; background: var(--inset); border-radius: 8px; }
+#invite-panel .row { gap: 6px 12px; }
+#invite-code { padding: 0; font-size: clamp(13px, 4vw, 18px); color: var(--green); user-select: all; }
+#invite-server, #invite-expiry { color: var(--bright); }
 dl { display: grid; grid-template-columns: 1fr 1fr 1fr 1.1fr; gap: 16px; margin-top: 21px; }
 dd { overflow-wrap: anywhere; margin-top: 4px; font-size: 15px; }
 #shared, #routes { white-space: pre-line; }
@@ -142,6 +149,9 @@ dialog .row { justify-content: flex-end; }
 @media (max-width: 540px) {
   .actions { width: 100%; margin-left: 0; }
   .actions button { padding-inline: 12px; }
+  #invite-panel .row { display: grid; grid-template-columns: 1fr auto; }
+  #close-invite { grid-column: 2; grid-row: 1; }
+  #invite-code, #copy-invite { grid-column: 1 / -1; justify-self: start; padding-left: 0; }
   #choices { display: grid; }
   #choices label { overflow-wrap: anywhere; }
   footer { flex-direction: column; align-items: stretch; }
@@ -165,4 +175,9 @@ dialog .row { justify-content: flex-end; }
   td.tool-cell::before { content: none; }
   .subnet { grid-column: 2; justify-content: flex-end; }
   .ip-tool input[type=text] { max-width: 100%; }
+}
+@media (max-width: 380px) {
+  .actions { gap: 4px; }
+  .actions button { padding-inline: 6px; }
+  .actions button.link { padding-inline: 2px; }
 }
