@@ -1,0 +1,21 @@
+[Unit]
+Description=NetBridge Coordination Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 使用 -port 调整 TCP 和 UDP 端口，使用 -status off 关闭本机状态页。
+ExecStart=/opt/netbridge/netbridge-server -port 8756 -data /var/lib/netbridge
+StateDirectory=netbridge
+EnvironmentFile=-/etc/netbridge.env
+Restart=always
+RestartSec=3
+# 服务器只转发密文，建议以非特权用户运行
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

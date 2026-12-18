@@ -1,0 +1,16 @@
+build/
+netbridge-data/
+__pycache__/
+*.log
+nodeA/
+nodeB/
+.mimosa/
+.zcode/
+node_modules/
+.env
+*.env
+identity.json
+config.json
+config.json.*
+*.key
+*.pem

@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NetBridge · 局域网共享</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>
+      <svg viewBox="0 0 36 36" width="36" height="36" fill="none" aria-hidden="true">
+        <rect width="36" height="36" rx="9" fill="#2766cf"/>
+        <path d="M6 23V12h4c7 0 9 12 16 12h4V13" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M6 24h4c7 0 9-12 16-12h4" stroke="#88f5de" stroke-width="3.4" stroke-linecap="round"/>
+      </svg>
+      NetBridge
+    </h1>
+    <div class="host">
+      <b id="node-info">正在读取本机信息…</b>
+      <span id="platform"></span>
+    </div>
+  </header>
+
+  <main>
+    <p id="offline" class="alert" role="alert" hidden>无法连接本机客户端。请检查程序是否运行，页面会自动重试。</p>
+    <form id="panel" hidden autocomplete="off">
+      <fieldset id="controls" disabled>
+        <section id="join-card">
+          <h2 id="join-title">加入网络</h2>
+          <p id="join-hint">在两台电脑上填写相同的服务器地址和网络口令。连接成功后，下次启动会自动连接。</p>
+          <div class="fields">
+            <label>服务器地址
+              <input id="join-server" list="servers" placeholder="主机名或 IPv4，默认端口 8756" spellcheck="false" autocapitalize="off" required>
+              <datalist id="servers"></datalist>
+            </label>
+            <label>网络口令
+              <input id="join-password" type="password" placeholder="输入网络口令" autocomplete="off" required>
+            </label>
+          </div>
+          <label class="check" id="lan-label"><input id="lan-only" type="checkbox">仅在同一局域网内连接，不使用服务器</label>
+        </section>
+
+        <section id="network" hidden>
+          <div class="row">
+            <h2>我的网络</h2>
+            <span id="server-state" class="state"></span>
+            <div class="actions">
+              <button id="switch-btn" type="button" class="secondary">切换网络</button>
+              <button id="enable-btn" type="button">启用</button>
+              <button id="disable-btn" type="button" class="secondary">停用</button>
+              <button id="leave-btn" type="button" class="link danger">退出网络</button>
+            </div>
+          </div>
+          <dl>
+            <div><dt>本机虚拟 IP</dt><dd id="vip"></dd></div>
+            <div><dt>协调服务器</dt><dd id="server"></dd></div>
+            <div><dt>本机正在共享</dt><dd id="shared"></dd></div>
+            <div><dt>已安装的对端路由</dt><dd id="routes"></dd></div>
+          </dl>
+          <div id="network-error-box" class="feedback alert" hidden>
+            <p id="network-error" role="alert"></p>
+            <details id="network-error-details" hidden>
+              <summary>技术详情</summary>
+              <pre id="network-error-detail"></pre>
+            </details>
+          </div>
+        </section>
+
+        <section id="devices" hidden>
+          <div class="row">
+            <h3>对端电脑</h3>
+            <span id="online"></span>
+          </div>
+          <p id="empty">等待另一台电脑加入相同网络。</p>
+          <div id="peer-list" class="table" hidden>
+            <table id="peers">
+              <thead>
+                <tr><th>设备名称</th><th>虚拟 IP</th><th>隧道</th><th>上次握手</th><th id="subnet-heading">对端网段</th></tr>
+              </thead>
+            </table>
+          </div>
+          <p id="access-hint" hidden></p>
+          <template id="ip-tool">
+            <div class="ip-tool">
+              <p>网段重叠，已自动映射。请在本机使用换算后的访问 IP，端口不变。</p>
+              <div class="row">
+                <label>设备真实 IP
+                  <input type="text" spellcheck="false" autocomplete="off" placeholder="输入对方设备的 IPv4">
+                </label>
+                <output aria-label="访问 IP" aria-live="polite"></output>
+                <button type="button" class="link" hidden>复制 IP</button>
+              </div>
+            </div>
+          </template>
+        </section>
+
+        <section id="sharing">
+          <div class="row">
+            <h3>共享本机局域网</h3>
+            <button id="clear-share" type="button" class="link">不共享</button>
+          </div>
+          <p>同一网络的所有成员都能尝试访问勾选网段中的设备。</p>
+          <label class="check"><input id="auto-share" type="checkbox">自动共享当前和新发现的局域网</label>
+          <div id="choices"></div>
+          <p id="selection-hint"></p>
+        </section>
+        <footer>
+          <div id="message-box" class="feedback" hidden>
+            <p id="message" role="status"></p>
+            <details id="message-details" hidden>
+              <summary>技术详情</summary>
+              <pre id="message-detail"></pre>
+            </details>
+          </div>
+          <button id="cancel-switch-btn" type="button" class="secondary" hidden>取消</button>
+          <button id="join-btn" type="submit">连接网络</button>
+          <button id="save-btn" type="submit" hidden>保存共享设置</button>
+        </footer>
+      </fieldset>
+    </form>
+
+    <details id="diagnostics">
+      <summary>运行日志</summary>
+      <pre id="logs"></pre>
+    </details>
+  </main>
+
+  <dialog id="pin-dialog" aria-labelledby="pin-title">
+    <form method="dialog">
+      <h2 id="pin-title">首次连接，请核对服务器指纹</h2>
+      <p>请将下方 SHA-256 指纹与 <b id="pin-server"></b> 启动日志中的指纹逐位核对。仅在完全一致时继续。</p>
+      <code id="pin-value"></code>
+      <div class="row">
+        <button value="cancel" autofocus class="secondary">取消</button>
+        <button id="trust-btn" value="trust">一致，信任并继续</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
