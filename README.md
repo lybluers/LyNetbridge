@@ -1,5 +1,7 @@
 # NetBridge v2
 
+**[下载 Windows x64 客户端安装程序](https://github.com/lybluers/LyNetbridge/releases/download/v2.0.0/NetBridge-Setup-v2.0.0-windows-amd64.exe)** · [校验文件](https://github.com/lybluers/LyNetbridge/releases/download/v2.0.0/NetBridge-Setup-v2.0.0-windows-amd64.exe.sha256) · [全部版本与其他平台](https://github.com/lybluers/LyNetbridge/releases)
+
 两台电脑分别运行客户端，使用同一台协调服务器和同一口令加入网络。每台电脑获得一个虚拟 IPv4 地址，还可以通过对方电脑访问其局域网内的设备。客户端会自动发现并默认共享符合条件的直连私有网段。
 
 | 位置 | 电脑所在网段 | 本地设备示例 | 在这台电脑上访问对端设备 |
@@ -109,7 +111,9 @@ try {
 
 ## 2. 两台电脑分别连接
 
-- **Windows x64** 请完整解压，保持 `wintun.dll`、`windivert/` 文件夹和客户端同级，双击 **`build/netbridge.exe`**。允许 Windows 请求的管理员权限后，客户端直接显示图形窗口，运行日志可在窗口底部展开。最小化可保持连接，关闭内嵌窗口会断开并退出，已保存的网络配置会保留。`netbridge-server.exe` 是命令行服务端，客户端电脑无需启动它。
+- **Windows x64 安装版** 双击 EXE，按中文向导安装，再从桌面或开始菜单打开 NetBridge。已使用免安装版的用户请先退出旧客户端。安装包内含网络驱动文件，无需手动解压。v2.0.0 安装程序未做代码签名，Windows 可能显示“未知发布者”。可从系统的「已安装的应用」中卸载，原有网络配置和本机身份会保留。
+- **Windows x64 免安装版** 完整解压 ZIP，保持 `wintun.dll`、`windivert/` 文件夹和客户端同级，双击 **`build/netbridge.exe`**。`netbridge-server.exe` 是命令行服务端，客户端电脑无需启动它。
+- 两个 Windows 版本都使用图形界面。允许 Windows 请求的管理员权限后，可在窗口底部展开运行日志。最小化可保持连接，关闭内嵌窗口会断开并退出。
 - **Linux amd64** 需要可用的 `/dev/net/tun`、`iptables`、可写的接口转发配置和网络管理权限。运行 `chmod +x build/netbridge-linux-amd64`，再运行 `sudo ./build/netbridge-linux-amd64 -no-window`。
 - **本机控制台** 默认地址为 [http://127.0.0.1:47210](http://127.0.0.1:47210)。可用 `-browser` 在默认浏览器中打开，或用 `-no-window` 在后台运行。两种模式均可手动访问本机控制台，关闭浏览器标签页不会停止客户端。
 
@@ -132,7 +136,7 @@ try {
 
 ### Windows 已有 NAT 的电脑
 
-Windows 客户端通过 Wintun 接入虚拟网络，在程序内完成共享网段的地址转换。已有的 WinNAT、网卡转发开关和防火墙规则均保持原样。只在连接期间添加虚拟网卡和不冲突的对端路由。升级两台 Windows 电脑时，请分别解压完整的新版客户端，保留各自原有的配置目录。
+Windows 客户端通过 Wintun 接入虚拟网络，在程序内完成共享网段的地址转换。已有的 WinNAT、网卡转发开关和防火墙规则均保持原样。只在连接期间添加虚拟网卡和不冲突的对端路由。升级时，请在两台电脑上退出旧客户端，再运行新版安装程序或完整解压免安装包，保留各自原有的配置目录。
 
 开启共享时程序校验随包的 WinDivert DLL 和驱动文件，再按需加载 x64 驱动。TCP、UDP 各申请一段临时端口，过滤范围限于已选接口和网段发往本机保留端口的回包。ICMP 等无专用端口的协议使用接收副本，只把匹配会话的回复送入隧道。取消共享或断开后释放过滤句柄与端口，驱动可能保持加载到下次重启。详见 [WinDivert 官方说明](https://reqrypt.org/windivert-doc.html#installing) 及 Windows 包内的 `build/windivert/ORIGIN.md`。
 
@@ -181,6 +185,8 @@ Windows 客户端通过 Wintun 接入虚拟网络，在程序内完成共享网�
 ```powershell
 .\build.ps1
 ```
+
+生成 Windows 安装版时，先完成上述构建，再安装 NSIS 3（已用 3.12 测试）并运行 `.\build-setup.ps1`。脚本会生成 `build/NetBridge-Setup-v<版本>-windows-amd64.exe` 和对应的 SHA-256 校验文件。可用 `-ClientDir` 指定包含客户端和驱动的目录，用 `-Version` 指定与客户端匹配的版本。该脚本不对 EXE 签名。
 
 脚本输出 Windows 和 Linux 的 amd64 客户端、服务端及 Windows 所需的 `wintun.dll` 和 `windivert/` 到 `build/`，并运行本机 `go test -count=1 ./...`。Windows 客户端的构建参数包含 `-H=windowsgui`，服务端保持命令行模式。客户端 `-fake` 使用内存网络栈，不创建系统网卡，不能验证系统转发和 NAT。
 
