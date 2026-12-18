@@ -32,6 +32,24 @@
 
 一个服务器实例承载一个网络。首次启动时，由部署者用 `NETBRIDGE_PASSWORD` 设置强随机口令。服务器在 `-data` 目录下创建 `identity.json`，保存证书、服务器私钥和口令验证值。请保护并备份该文件，重启时沿用同一目录。后续无需再设置环境变量，提供不同的值会导致启动失败。
 
+### Ubuntu 一键安装
+
+在 Windows 的项目目录运行 `.\build.ps1 -UbuntuServer`，将生成的 **`build/NetBridge-Ubuntu.tar.gz`** 上传到服务器的登录用户主目录。一个压缩包同时包含 x86_64 和 ARM64 服务端。服务器需要 systemd、Python 3、iproute2 和 util-linux，无需安装 Go。
+
+在 Ubuntu 的 SSH 终端执行以下命令。
+
+```bash
+cd ~
+tar -xzf NetBridge-Ubuntu.tar.gz && sudo bash NetBridge-Ubuntu/install-ubuntu.sh
+```
+
+- 首次安装请立即保存终端显示的**网络口令**和 **SHA-256 指纹**。两台客户端填写服务器公网 IPv4 地址和同一口令，首次连接核对指纹。请勿分享包含口令的截图。
+- 安装程序会设置开机自启，并检查本机 TCP 和 UDP 监听及健康接口。还需要在云安全组和服务器防火墙中允许客户端访问 TCP 8756 和 UDP 8756。状态端口 8757 仅限服务器本机。
+- 用相同命令升级会沿用 `/var/lib/netbridge/identity.json`。请备份这个文件。若之前手动运行过服务端，先确认原 `-data` 目录和服务配置，避免产生新的身份。已有自定义服务配置请按下文手动升级。
+- 首次安装生成的口令暂存在仅 root 可读写的 `/etc/netbridge.env` 中，本机检查通过后自动移除。如果安装中断，该文件可能仍保留口令。原本就存在的环境文件由部署者自行管理。
+
+检查运行状态用 `sudo systemctl status netbridge-server --no-pager`，查看最近日志用 `sudo journalctl -u netbridge-server -n 30 --no-pager`。以下前台运行和手动安装是其他部署方式，选择其中一种即可。
+
 ### Linux 前台运行
 
 在项目根目录执行，以下示例使用 Bash。子 Shell 结束后，口令不会留在父 Shell 的环境变量中。

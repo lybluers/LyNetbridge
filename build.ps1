@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 # 从 Windows 构建两个 amd64 平台的客户端和服务端，并执行本机 Go 测试。
-param([string]$GoExe)
+param([string]$GoExe, [switch]$UbuntuServer)
 
 $ErrorActionPreference = 'Stop'
 
@@ -56,6 +56,29 @@ try {
     $env:GOAMD64 = 'v1'
     $env:CGO_ENABLED = '0'
     Write-Host "Go 工具链  $GoExe"
+    if ($UbuntuServer) {
+        $package = 'NetBridge-Ubuntu'
+        $dest = Join-Path $PSScriptRoot "build/$package"
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
+        $files = @('install-ubuntu.sh', 'netbridge-server.service')
+        foreach ($file in $files) {
+            $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "deploy/$file"))
+            [IO.File]::WriteAllText((Join-Path $dest $file), $text.Replace("`r`n", "`n"))
+        }
+        Invoke-NetBridgeGo -Arguments @('test', '-count=1', './internal/server', './internal/rendezvous')
+        $env:GOOS = 'linux'
+        foreach ($arch in 'amd64', 'arm64') {
+            $env:GOARCH = $arch
+            $file = "netbridge-server-linux-$arch"
+            $files += $file
+            Invoke-NetBridgeGo -Arguments @('build', '-trimpath', '-ldflags', $ldflags, '-o', "$dest/$file", './cmd/netbridge-server')
+        }
+        $entries = @($files | ForEach-Object { "$package/$_" })
+        & tar.exe -czf "build/$package.tar.gz" -C build @entries
+        if ($LASTEXITCODE -ne 0) { throw 'Ubuntu 服务端打包失败' }
+        Write-Host "Ubuntu 服务端安装包  build/$package.tar.gz" -ForegroundColor Green
+        return
+    }
     foreach ($platform in 'windows', 'linux') {
         $env:GOOS = $platform
         $suffix = if ($platform -eq 'windows') { '.exe' } else { '-linux-amd64' }
